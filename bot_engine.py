@@ -49,26 +49,36 @@ Nossa inteligência está processando os dados técnicos de vanguarda para auxil
 # Simulação de Estado (Em produção, usar Redis ou SQLite)
 user_states = {}
 
-def send_message(remoteJid, text, delay=2000):
+def log_event(remote_jid, direction, message):
+    print(f"[{remote_jid}] {direction}: {message}")
+
+def send_message(remote_jid, text, delay=2000):
+    log_event(remote_jid, "OUT", text)
     url = f"{API_URL}/message/sendText/{INSTANCE}"
     payload = {
-        "number": remoteJid.split('@')[0],
+        "number": remote_jid.split('@')[0],
         "text": text,
         "options": {
             "delay": delay,
             "presence": "composing"
         }
     }
-    requests.post(url, headers=HEADERS, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+    try:
+        response = requests.post(url, headers=HEADERS, data=json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+        print(f"Response: {response.status_code} - {response.text}")
+    except Exception as e:
+        print(f"Error sending message: {e}")
 
 @app.route('/webhook', methods=['POST'])
 def webhook():
     data = request.json
+    print(f"Received Webhook: {json.dumps(data)}")
     event = data.get("event")
     
     if event == "messages.upsert":
-        message = data.get("data", {}).get("message", {})
-        key = data.get("data", {}).get("key", {})
+        message_data = data.get("data", {})
+        message = message_data.get("message", {})
+        key = message_data.get("key", {})
         from_me = key.get("fromMe")
         remote_jid = key.get("remoteJid")
         
@@ -76,9 +86,16 @@ def webhook():
             return jsonify({"status": "ignored"}), 200
 
         text = message.get("conversation") or message.get("extendedTextMessage", {}).get("text", "")
+        # Suporte para resposta de botões/listas
+        if not text:
+            buttons_resp = message.get("buttonsResponseMessage", {}).get("selectedButtonId")
+            list_resp = message.get("listResponseMessage", {}).get("title")
+            text = buttons_resp or list_resp or ""
+
         if not text:
             return jsonify({"status": "no_text"}), 200
 
+        log_event(remote_jid, "IN", text)
         state = user_states.get(remote_jid, "START")
 
         if state == "START":
@@ -99,17 +116,35 @@ def webhook():
 
         elif state == "MAIN_MENU":
             if text == "1":
-                send_message(remote_jid, "💼 *Setor Comercial*\n\nPor favor, envie sua lista de materiais ou descreva sua necessidade de orçamento. Um especialista entrará em contato em breve. 📉")
+                send_message(remote_jid, "💼 *Setor Comercial*\n\nPor favor, descreva detalhadamente sua necessidade ou anexe sua lista de materiais aqui mesmo. Um especialista comercial irá analisar sua demanda. 📉")
+                user_states[remote_jid] = "AWAITING_COMMERCIAL"
             elif text == "2":
                 send_message(remote_jid, SCRIPTS["ENG"])
+                user_states[remote_jid] = "AWAITING_ENG"
             elif text == "3":
-                send_message(remote_jid, "🚚 *Logística & Distribuição*\n\nPara rastrear sua entrega ou solicitar novos componentes (Stauff/Danfoss), informe o número do pedido. 📦")
+                send_message(remote_jid, "🚚 *Logística & Distribuição*\n\nPara rastrear sua entrega ou solicitar componentes (Stauff/Danfoss/Aignep), por favor informe o *Número do Pedido* ou a *Nota Fiscal*. 📦")
+                user_states[remote_jid] = "AWAITING_LOGISTICS"
             elif text == "4":
-                send_message(remote_jid, "🛠️ *Serviços & Manutenção*\n\nInforme o número da sua Ordem de Serviço (OS) para consulta imediata de status. 🔧")
+                send_message(remote_jid, "🛠️ *Serviços & Manutenção*\n\nEntendido. Por favor, informe o número da sua *Ordem de Serviço (OS)* para que eu possa localizar o status atual em nossa base. 🔧")
+                user_states[remote_jid] = "AWAITING_OS"
             elif text == "5":
-                send_message(remote_jid, "📖 *Portfólio FAC 2025*\n\nEstamos preparando o envio do nosso portfólio completo em PDF para este canal. Um momento... ⏳")
+                send_message(remote_jid, "📖 *Portfólio FAC 2025*\n\nEstou processando o documento digital para envio. Em instantes você receberá nosso portfólio completo em PDF. ⏳")
+                # Aqui futuramente enviaremos o PDF real
+                user_states[remote_jid] = "MAIN_MENU"
             else:
-                send_message(remote_jid, "Entendido. Nossa inteligência está processando sua mensagem e um consultor humano poderá intervir para auxiliar em sua necessidade específica. 🧠")
+                send_message(remote_jid, "Nossa inteligência está processando sua mensagem. Um de nossos consultores humanos será notificado para intervir e auxiliá-lo da melhor forma possível. 🧠")
+
+        elif state == "AWAITING_OS":
+            send_message(remote_jid, f"Recebi o número da OS: *{text}*. Estou consultando o sistema de manutenção... Um momento. 🔍\n\n(Simulação: A OS encontra-se em estágio de finalização técnica). Deseja falar com o técnico responsável?\n\nDigite *0* para voltar ao menu principal.")
+            user_states[remote_jid] = "MAIN_MENU" if text == "0" else "AWAITING_OS"
+
+        elif state == "AWAITING_COMMERCIAL":
+            send_message(remote_jid, "Obrigado pelas informações. Registrei sua solicitação comercial. Nossa equipe entrará em contato em breve.\n\nDigite *0* para voltar ao menu principal.")
+            user_states[remote_jid] = "MAIN_MENU" if text == "0" else "AWAITING_COMMERCIAL"
+
+        # Adicionar outros estados conforme necessário
+
+    return jsonify({"status": "success"}), 200
 
     return jsonify({"status": "success"}), 200
 
